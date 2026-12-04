@@ -8,6 +8,7 @@ import time
 import numpy as np
 import pytest
 from astropy import units as u
+from astropy.io import fits
 from synphot import Observation
 from synphot import units as su
 from synphot.models import BlackBodyNorm1D, Empirical1D
@@ -16,6 +17,20 @@ from synphot.units import convert_flux
 
 from spisea import atmospheres as atm
 from spisea import synthetic as syn
+
+
+def test_grid_to_spec_disables_fits_memmap(monkeypatch):
+    spectrum = object()
+
+    def read_grid(gridname, temperature, metallicity, gravity):
+        assert not fits.conf.use_memmap
+        return spectrum
+
+    monkeypatch.setattr(atm.stsyn, 'grid_to_spec', read_grid)
+    monkeypatch.setattr(atm, 'tabulate', lambda spec: spec)
+    with fits.conf.set_temp('use_memmap', True):
+        assert atm.grid_to_spec('ck04models', 5500, 0.0, 4.0) is spectrum
+        assert fits.conf.use_memmap
 
 
 def _unit_flat_bandpass(waveset):
