@@ -28,7 +28,10 @@ def grid_to_spec(gridname, temperature, metallicity, gravity):
     tree of the neighbouring grid spectra, which makes every later synphot
     operation on it slow. Values are unchanged.
     """
-    return tabulate(stsyn.grid_to_spec(gridname, temperature, metallicity, gravity))
+    # Mapped FITS spectra can retain file descriptors across grid lookups.
+    with fits.conf.set_temp('use_memmap', False):
+        spectrum = stsyn.grid_to_spec(gridname, temperature, metallicity, gravity)
+    return tabulate(spectrum)
 
 def get_atmosphere_bounds(model_dir, metallicity=0, temperature=20000, gravity=4):
     """
@@ -141,7 +144,8 @@ def get_atmosphere_grid(model_dir):
         Surface gravity array
     """
     # Open catalog fits file and break out row indices
-    catalog = Table.read('{0}/grid/{1}/catalog.fits'.format(os.environ['PYSYN_CDBS'], model_dir))
+    catalog_path = os.path.join(os.environ['PYSYN_CDBS'], 'grid', model_dir, 'catalog.fits')
+    catalog = Table.read(catalog_path, memmap=False)
     
     teff_arr = []
     z_arr = []
