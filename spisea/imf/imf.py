@@ -1243,8 +1243,8 @@ def log_normal(m, mean_logm, sigma_logm):
     returnFloat = isinstance(m, (float, np.floating)) and isinstance(mean_logm, (float, np.floating)) and isinstance(sigma_logm, (float, np.floating))
 
     m = np.atleast_1d(m)
-    mean_logm = np.atleat_1d(mean_logm)
-    sigma_logm = np.atleat_1d(sigma_logm)
+    mean_logm = np.atleast_1d(mean_logm)
+    sigma_logm = np.atleast_1d(sigma_logm)
 
     z = np.log10(m) - mean_logm
     val = np.exp(-z**2 / (2.0 * sigma_logm**2)) / m
@@ -1258,8 +1258,8 @@ def prim_log_normal(m, mean_logm, sigma_logm):
     returnFloat = isinstance(m, (float, np.floating)) and isinstance(mean_logm, (float, np.floating)) and isinstance(sigma_logm, (float, np.floating))
 
     m = np.atleast_1d(m)
-    mean_logm = np.atleat_1d(mean_logm)
-    sigma_logm = np.atleat_1d(sigma_logm)
+    mean_logm = np.atleast_1d(mean_logm)
+    sigma_logm = np.atleast_1d(sigma_logm)
 
     mu = (np.log10(m) - mean_logm) / (1.4142135623731 * sigma_logm)
     val = 2.88586244942136 * sigma_logm * error(mu)
@@ -1273,8 +1273,8 @@ def inv_prim_log_normal(m, mean_logm, sigma_logm):
     returnFloat = isinstance(m, (float, np.floating)) and isinstance(mean_logm, (float, np.floating)) and isinstance(sigma_logm, (float, np.floating))
 
     m = np.atleast_1d(m)
-    mean_logm = np.atleat_1d(mean_logm)
-    sigma_logm = np.atleat_1d(sigma_logm)
+    mean_logm = np.atleast_1d(mean_logm)
+    sigma_logm = np.atleast_1d(sigma_logm)
 
     mu = inv_error(0.346516861952484 * m / sigma_logm)
     val = 10.0**(1.4142135623731 * sigma_logm * mu + mean_logm)
@@ -1288,8 +1288,8 @@ def mlog_normal(m, mean_logm, sigma_logm):
     returnFloat = isinstance(m, (float, np.floating)) and isinstance(mean_logm, (float, np.floating)) and isinstance(sigma_logm, (float, np.floating))
 
     m = np.atleast_1d(m)
-    mean_logm = np.atleat_1d(mean_logm)
-    sigma_logm = np.atleat_1d(sigma_logm)
+    mean_logm = np.atleast_1d(mean_logm)
+    sigma_logm = np.atleast_1d(sigma_logm)
 
     z = np.log10(m) - mean_logm
     val = np.exp(-z**2 / (2.0 * sigma_logm**2))
@@ -1303,8 +1303,8 @@ def prim_mlog_normal(m, mean_logm, sigma_logm):
     returnFloat = isinstance(m, (float, np.floating)) and isinstance(mean_logm, (float, np.floating)) and isinstance(sigma_logm, (float, np.floating))
 
     m = np.atleast_1d(m)
-    mean_logm = np.atleat_1d(mean_logm)
-    sigma_logm = np.atleat_1d(sigma_logm)
+    mean_logm = np.atleast_1d(mean_logm)
+    sigma_logm = np.atleast_1d(sigma_logm)
 
     eta = np.log10(m) - mean_logm - (sigma_logm**2 * 2.30258509299405)
     eta /= 1.4142135623731 * sigma_logm
@@ -1379,10 +1379,7 @@ def error(x):
 
     val = np.sqrt(1.0 - np.exp(-x2*(1.27323954473516+ax2)/(1+ax2)))
 
-    if x >=0:
-        return val
-    else:
-        return -val
+    return np.copysign(val, x)
 
 def inv_error(x):
     x2 = x**2
@@ -1392,7 +1389,4 @@ def inv_error(x):
 
     val = np.sqrt(y)
 
-    if x>=0:
-        return y
-    else:
-        return -y
+    return np.copysign(val, x)
