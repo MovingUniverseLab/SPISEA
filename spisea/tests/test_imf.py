@@ -545,3 +545,13 @@ def test_imf_package_timing():
               f'{t_pkg*1e3:16.2f}  {t_spisea/t_pkg:6.1f}x')
 
     return
+
+
+def test_log_normal_helpers():
+    mass = np.array([0.5, 1., 2.])
+    assert imf.log_normal(1., 0., 1.) == 1.
+    np.testing.assert_allclose(imf.mlog_normal(mass, 0., 1.),
+                               mass * imf.log_normal(mass, 0., 1.))
+    primitive = imf.prim_log_normal(mass, 0., 1.)
+    np.testing.assert_allclose(imf.inv_prim_log_normal(primitive, 0., 1.), mass)
+    assert np.all(np.diff(imf.prim_mlog_normal(mass, 0., 1.)) > 0)
