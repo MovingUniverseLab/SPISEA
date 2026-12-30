@@ -374,7 +374,7 @@ class Ekstrom12(StellarEvolution):
             # Add ages_arr column to column 1 in ischrone, as well as column
             # signifying rotation
             col_age = Column(age_arr, name = 'logAge')
-            rot_val = np.chararray(len(t))
+            rot_val = np.empty(len(t), dtype='S1')
             rot_val[:] = 'r'
             if not rot:
                 rot_val[:] = 'n'
@@ -2633,19 +2633,13 @@ def get_orig_pisa_isochrones(metallicity=0.015):
             g = (G_const * d['col3'] * M_sun) / radius**2
 
 
-            iso.log_g = np.log10(g.astype(np.float))
+            iso.log_g = np.log10(g.astype(float))
         else:
             iso.log_g = d['col4']
 
         data.isochrones.append(iso)
         data.log_ages.append(log_age)
 
-        # If it doesn't already exist, add a column with logg vals. This will
-        # be appended at the end
-        if len(d.keys()) == 3:
-            logg_col = Column(iso.log_g, name = 'col4')
-            d.add_column(logg_col, index=3)
-            d.write(files[ff],format='ascii')
     data.log_ages = np.array(data.log_ages)
 
     # Resort so that everything is in order of increasing age
