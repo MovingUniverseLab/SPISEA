@@ -1,4 +1,5 @@
 import math
+import numbers
 import logging
 from numpy import genfromtxt
 import numpy as np
@@ -67,6 +68,54 @@ def check_evo_grid_number(required_num, input_models_dir):
 
     return grid_num
 
+def _validate_finite_real(value, name):
+    """Validate that ``value`` is a finite real scalar (excluding booleans)."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
+        raise TypeError(f'{name} must be a real number, got {type(value).__name__}.')
+    val = float(value)
+    if not np.isfinite(val):
+        raise ValueError(f'{name} must be finite, got {value!r}.')
+    return val
+
+
+def _validate_positive_finite(value, name):
+    """Validate that ``value`` is a strictly positive finite real scalar."""
+    val = _validate_finite_real(value, name)
+    if val <= 0.0:
+        raise ValueError(f'{name} must be positive (> 0), got {value!r}.')
+    return val
+
+
+def _resolve_z_solar(source, name='from_model'):
+    """Extract a validated positive ``z_solar`` from an evolution model or float."""
+    if isinstance(source, StellarEvolution):
+        return source._get_z_solar()
+    if isinstance(source, (bool, np.bool_)):
+        raise TypeError(
+            f'{name} must be a StellarEvolution instance or positive float, '
+            f'got {type(source).__name__}.'
+        )
+    if isinstance(source, numbers.Real):
+        return _validate_positive_finite(source, name)
+    if hasattr(source, 'z_solar'):
+        z_val = getattr(source, 'z_solar')
+        if z_val is None:
+            raise AttributeError(f"{type(source).__name__} does not define 'z_solar'.")
+        return _validate_positive_finite(z_val, f'{name}.z_solar')
+    raise TypeError(
+        f'{name} must be a StellarEvolution instance or positive float, '
+        f'got {type(source).__name__}.'
+    )
+
+
+def _model_display_name(model):
+    """Return a concise readable label for an evolution model instance."""
+    name = getattr(model, 'model_version_name', None)
+    if not name or name == 'None':
+        return type(model).__name__
+    return str(name)
+
+
 class StellarEvolution(object):
     """
     Base Stellar evolution class.
@@ -99,6 +148,272 @@ class StellarEvolution(object):
         self.no_higher_order_multiples = False
 
         return
+
+    def _get_z_solar(self):
+        """Return validated positive solar metal mass fraction ``self.z_solar``."""
+        if not hasattr(self, 'z_solar') or self.z_solar is None:
+            raise AttributeError(f"{type(self).__name__} does not define 'z_solar'.")
+        return _validate_positive_finite(self.z_solar, f'{type(self).__name__}.z_solar')
+
+    def Z_from_metallicity(self, metallicity):
+        """
+        Convert a relative logarithmic metallicity ``[Z]`` in this model's
+        solar scale to an absolute metal mass fraction ``Z``.
+
+        Uses SPISEA's convention ``Z = self.z_solar * 10**metallicity``.
+
+        Parameters
+        ----------
+        metallicity : float
+            Logarithmic metallicity relative to this model's ``z_solar``.
+
+        Returns
+        -------
+        Z : float
+            Absolute metal mass fraction corresponding to ``metallicity``.
+        """
+        z_solar = self._get_z_solar()
+        metal = _validate_finite_real(metallicity, 'metallicity')
+        try:
+            z_val = float(z_solar * (10.0 ** metal))
+        except OverflowError as err:
+            raise ValueError(
+                f'metallicity={metallicity!r} overflows float range for Z.'
+            ) from err
+        if not np.isfinite(z_val) or z_val <= 0.0:
+            raise ValueError(
+                f'metallicity={metallicity!r} produces a non-positive or '
+                f'non-finite Z ({z_val!r}).'
+            )
+        return z_val
+
+    def metallicity_from_Z(self, Z):
+        """
+        Convert an absolute metal mass fraction ``Z`` to a relative
+        logarithmic metallicity ``[Z] = log10(Z / self.z_solar)`` in this
+        model's solar scale.
+
+        Parameters
+        ----------
+        Z : float
+            Absolute metal mass fraction (must be strictly positive).
+
+        Returns
+        -------
+        metallicity : float
+            Logarithmic metallicity relative to this model's ``z_solar``.
+        """
+        z_solar = self._get_z_solar()
+        z_val = _validate_positive_finite(Z, 'Z')
+        return float(np.log10(z_val / z_solar))
+
+    def convert_metallicity(self, metallicity, from_model):
+        """
+        Translate a relative metallicity ``[Z]`` defined on ``from_model``'s
+        solar scale into the equivalent ``[Z]`` on this model's solar scale
+        so both represent the same absolute metal mass fraction ``Z``.
+
+        Parameters
+        ----------
+        metallicity : float
+            Logarithmic metallicity relative to ``from_model``'s ``z_solar``.
+        from_model : StellarEvolution or float
+            Reference evolution model (whose ``z_solar`` is used) or a
+            positive numeric reference solar metal mass fraction.
+
+        Returns
+        -------
+        converted_metallicity : float
+            Equivalent logarithmic metallicity on ``self``'s ``z_solar`` scale,
+            computed as ``metallicity + log10(z_solar_from / self.z_solar)``.
+        """
+        z_solar_to = self._get_z_solar()
+        z_solar_from = _resolve_z_solar(from_model, name='from_model')
+        metal = _validate_finite_real(metallicity, 'metallicity')
+        if z_solar_from == z_solar_to:
+            return metal
+        return float(metal + np.log10(z_solar_from / z_solar_to))
+
+    def closest_grid_z(self, Z):
+        """
+        Find the closest available metallicity grid point in ``self.z_list``
+        to an absolute metal mass fraction ``Z``.
+
+        Parameters
+        ----------
+        Z : float
+            Target absolute metal mass fraction (must be strictly positive).
+
+        Returns
+        -------
+        z_grid_nearest : float
+            Nearest absolute metal mass fraction in ``self.z_list``.
+        metallicity_grid_nearest : float
+            Relative logarithmic metallicity ``log10(z_grid_nearest / self.z_solar)``
+            of that grid point on this model's solar scale.
+        delta_Z : float
+            Signed difference ``z_grid_nearest - Z`` between the nearest grid
+            point and the requested ``Z``.
+        """
+        z_solar = self._get_z_solar()
+        z_val = _validate_positive_finite(Z, 'Z')
+        z_list = getattr(self, 'z_list', None)
+        if z_list is None:
+            raise ValueError(
+                f"{type(self).__name__} does not define a discrete metallicity "
+                f"grid ('z_list')."
+            )
+        z_arr = np.asarray(z_list, dtype=float)
+        if z_arr.ndim != 1 or z_arr.size == 0:
+            raise ValueError(
+                f"{type(self).__name__}.z_list must be a non-empty 1D sequence "
+                f"of positive Z values."
+            )
+        if not np.all(np.isfinite(z_arr)) or np.any(z_arr <= 0.0):
+            raise ValueError(
+                f"{type(self).__name__}.z_list contains non-positive or "
+                f"non-finite values."
+            )
+        z_idx = int(np.argmin(np.abs(z_arr - z_val)))
+        z_nearest = float(z_arr[z_idx])
+        metal_nearest = float(np.log10(z_nearest / z_solar))
+        delta_z = float(z_nearest - z_val)
+        return z_nearest, metal_nearest, delta_z
+
+
+def compare_evolution_metallicities(models, metallicity=0.0, absolute_z=None,
+                                    z_solar_ref=None):
+    """
+    Compare equivalent metallicities and nearest discrete grid points across
+    multiple evolution models that may adopt different ``z_solar`` values.
+
+    Parameters
+    ----------
+    models : sequence of StellarEvolution
+        Non-empty sequence of instantiated evolution models to compare.
+    metallicity : float, optional
+        Target logarithmic metallicity ``[Z]`` relative to ``z_solar_ref``
+        (ignored when ``absolute_z`` is provided). Default is ``0.0``.
+    absolute_z : float or None, optional
+        Target absolute metal mass fraction ``Z`` directly. Mutually exclusive
+        with ``z_solar_ref`` and non-zero ``metallicity``. Default is ``None``.
+    z_solar_ref : float, StellarEvolution, or None, optional
+        Reference solar metal mass fraction used to compute
+        ``target_Z = z_solar_ref * 10**metallicity``. If ``None`` (and
+        ``absolute_z`` is ``None``), defaults to ``models[0].z_solar``.
+
+    Returns
+    -------
+    comparison : astropy.table.Table
+        Table with one row per model and columns:
+
+        - ``model``: model identifier (``model_version_name`` or class name)
+        - ``z_solar``: solar metal mass fraction adopted by the model
+        - ``target_Z``: common target absolute metal mass fraction ``Z``
+        - ``equivalent_metallicity``: ``[Z]`` input for the model to match ``target_Z``
+        - ``nearest_grid_Z``: nearest discrete grid ``Z`` in ``model.z_list``
+          (``NaN`` for models without a discrete ``z_list``, such as ``COSMIC``)
+        - ``nearest_grid_metallicity``: ``[Z]`` of ``nearest_grid_Z`` on the
+          model's solar scale (``NaN`` if no discrete ``z_list``)
+        - ``delta_dex``: signed offset
+          ``nearest_grid_metallicity - equivalent_metallicity``
+          (equivalently ``log10(nearest_grid_Z / target_Z)``; ``NaN`` if no
+          discrete ``z_list``)
+    """
+    if isinstance(models, (str, bytes, StellarEvolution)):
+        raise TypeError('models must be a non-empty sequence of StellarEvolution instances.')
+    try:
+        model_list = list(models)
+    except TypeError as err:
+        raise TypeError(
+            'models must be a non-empty sequence of StellarEvolution instances.'
+        ) from err
+    if len(model_list) == 0:
+        raise ValueError('models must be a non-empty sequence of StellarEvolution instances.')
+
+    for idx, model in enumerate(model_list):
+        if not isinstance(model, StellarEvolution):
+            raise TypeError(
+                f'models[{idx}] must be a StellarEvolution instance, '
+                f'got {type(model).__name__}.'
+            )
+
+    if absolute_z is not None:
+        if z_solar_ref is not None:
+            raise ValueError("Specify either 'absolute_z' or 'z_solar_ref', not both.")
+        if metallicity is not None:
+            metal_check = _validate_finite_real(metallicity, 'metallicity')
+            if metal_check != 0.0:
+                raise ValueError(
+                    "Specify either 'absolute_z' or a non-zero 'metallicity', not both."
+                )
+        target_z = _validate_positive_finite(absolute_z, 'absolute_z')
+        ref_z_solar = None
+        metal = None
+    else:
+        metal = _validate_finite_real(metallicity, 'metallicity')
+        ref_source = model_list[0] if z_solar_ref is None else z_solar_ref
+        ref_z_solar = _resolve_z_solar(ref_source, name='z_solar_ref')
+        try:
+            target_z = float(ref_z_solar * (10.0 ** metal))
+        except OverflowError as err:
+            raise ValueError(
+                f'metallicity={metallicity!r} overflows float range for target_Z.'
+            ) from err
+        if not np.isfinite(target_z) or target_z <= 0.0:
+            raise ValueError(
+                f'metallicity={metallicity!r} produces a non-positive or '
+                f'non-finite target_Z.'
+            )
+
+    names = []
+    z_solars = []
+    target_zs = []
+    equiv_metals = []
+    nearest_zs = []
+    nearest_metals = []
+    delta_dexes = []
+
+    for model in model_list:
+        z_sol = model._get_z_solar()
+        if ref_z_solar is not None:
+            equiv_m = model.convert_metallicity(metal, ref_z_solar)
+        else:
+            equiv_m = model.metallicity_from_Z(target_z)
+
+        z_list = getattr(model, 'z_list', None)
+        if z_list is None or (hasattr(z_list, '__len__') and len(z_list) == 0):
+            near_z = np.nan
+            near_m = np.nan
+            d_dex = np.nan
+        else:
+            near_z, near_m, _ = model.closest_grid_z(target_z)
+            d_dex = 0.0 if near_z == target_z else float(near_m - equiv_m)
+
+        names.append(_model_display_name(model))
+        z_solars.append(z_sol)
+        target_zs.append(target_z)
+        equiv_metals.append(equiv_m)
+        nearest_zs.append(near_z)
+        nearest_metals.append(near_m)
+        delta_dexes.append(d_dex)
+
+    table = Table(
+        [
+            Column(names, name='model', dtype=str),
+            Column(z_solars, name='z_solar', dtype=float),
+            Column(target_zs, name='target_Z', dtype=float),
+            Column(equiv_metals, name='equivalent_metallicity', dtype=float),
+            Column(nearest_zs, name='nearest_grid_Z', dtype=float),
+            Column(nearest_metals, name='nearest_grid_metallicity', dtype=float),
+            Column(delta_dexes, name='delta_dex', dtype=float),
+        ]
+    )
+    table.meta['target_Z'] = target_z
+    if ref_z_solar is not None:
+        table.meta['z_solar_ref'] = ref_z_solar
+        table.meta['metallicity_ref'] = metal
+    return table
 
 class Geneva(StellarEvolution):
     def __init__(self):
@@ -266,6 +581,8 @@ class Ekstrom12(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(self.z_list[z_idx] / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
@@ -491,6 +808,8 @@ class Parsec(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(self.z_list[z_idx] / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
@@ -645,6 +964,8 @@ class Phillips2020(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = metallicity
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
@@ -793,6 +1114,8 @@ class Marley2021(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(z_defined / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
@@ -938,6 +1261,8 @@ class Pisa(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(self.z_list[z_idx] / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
@@ -1097,6 +1422,8 @@ class Baraffe15(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(self.z_list[z_idx] / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
@@ -1480,6 +1807,8 @@ class MISTv1(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(self.z_list[z_idx] / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
@@ -1994,7 +2323,9 @@ class MergedFlameSkimmerRedDiamondbackMIST(StellarEvolution):
         z_dir = self.z_file_map[self.z_list[metal_idx]]
         iso = Table.read(os.path.join(self.model_dir, 'iso', z_dir, iso_file), format='fits')
         iso.meta.update(log_age=log_age, log_age_act=actual_age,
-                        metallicity_in=metallicity, metallicity_act=actual_metal)
+                        metallicity_in=metallicity, metallicity_act=actual_metal,
+                        z_solar=float(self.z_solar),
+                        z_act=float(self.z_list[metal_idx]))
         return iso
 
 
@@ -2111,6 +2442,8 @@ class MergedPhillipsBaraffePisaEkstromParsec(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(self.z_list[z_idx] / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
         
         # Assume mass of brown dwarfs does not change over their lifetime
         #bd_idx = iso['mass'] < 0.08
@@ -2246,6 +2579,8 @@ class MergedBaraffePisaEkstromParsec(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(self.z_list[z_idx] / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
@@ -2333,6 +2668,8 @@ class MergedPisaEkstromParsec(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(self.z_list[z_idx] / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
@@ -2445,6 +2782,8 @@ class MergedSiessGenevaPadova(StellarEvolution):
         iso.meta['log_age'] = log_age
         iso.meta['metallicity_in'] = metallicity
         iso.meta['metallicity_act'] = np.log10(self.z_list[z_idx] / self.z_solar)
+        iso.meta['z_solar'] = float(self.z_solar)
+        iso.meta['z_act'] = float(self.z_list[z_idx])
 
         return iso
 
