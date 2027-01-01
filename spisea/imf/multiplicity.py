@@ -1,3 +1,4 @@
+import numbers
 import warnings
 
 import numpy as np
@@ -8,6 +9,22 @@ from scipy.stats import truncnorm
 # Offner et al. 2023 use M_comp > 0.075 Msun as the MS companion cut;
 # SPISEA keeps 0.08 Msun for consistency with existing BD handling.
 H_BURNING_MASS = 0.08
+
+
+def _validate_split_fraction(name, value):
+    """Validate a binary splitting fraction in [0, 1], treating None as 0.0."""
+    if value is None:
+        return 0.0
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
+        raise TypeError(
+            f"{name} must be a real number in [0, 1], got {type(value).__name__}."
+        )
+    frac = float(value)
+    if not np.isfinite(frac) or frac < 0.0 or frac > 1.0:
+        raise ValueError(
+            f"{name} must be between 0 and 1 (inclusive); got {value!r}."
+        )
+    return frac
 
 
 class _ResolvedOrbitalMixin(object):
@@ -174,12 +191,33 @@ class MultiplicityUnresolved(object):
         Mass-ratio power-law index γ for brown-dwarf primaries
         (M <= 0.08 Msun), dimensionless. Default 6.1
         (Fontanive et al. 2018).
+    bh_split_frac : float or None, optional
+        Fraction of multiple systems with a black hole primary
+        (``phase == 103``) to artificially break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        ``0.0`` or ``None`` (default) disables splitting. Ignored when
+        using external evolution models (e.g., COSMIC).
+    ns_split_frac : float or None, optional
+        Fraction of multiple systems with a neutron star primary
+        (``phase == 102``) to artificially break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        ``0.0`` or ``None`` (default) disables splitting. Ignored when
+        using external evolution models (e.g., COSMIC).
+    keep_split_companions : bool, optional
+        Controls how companions of split BH/NS systems are handled when
+        ``bh_split_frac > 0`` or ``ns_split_frac > 0``. If ``False``
+        (default), detached companions are dropped from ``companions``.
+        If ``True``, they are promoted into single rows appended to
+        ``star_systems`` (``isMultiple=False``, ``N_companions=0``,
+        ``systemMass=mass``).
     """
     def __init__(self,
                  MF_amp=0.44, MF_power=0.51,
                  CSF_amp=0.50, CSF_power=0.45, CSF_max=3,
                  q_power=-0.4, q_min=0.01, companion_max=False,
-                 bd_q_power=6.1):
+                 bd_q_power=6.1,
+                 bh_split_frac=0.0, ns_split_frac=0.0,
+                 keep_split_companions=False):
 
         self.MF_amp = MF_amp
         self.MF_pow = MF_power
@@ -190,6 +228,13 @@ class MultiplicityUnresolved(object):
         self.q_min = q_min
         self.companion_max = companion_max
         self.bd_q_power = bd_q_power
+        self.bh_split_frac = _validate_split_fraction(
+            'bh_split_frac', bh_split_frac)
+        self.ns_split_frac = _validate_split_fraction(
+            'ns_split_frac', ns_split_frac)
+        if not isinstance(keep_split_companions, (bool, np.bool_)):
+            raise TypeError('keep_split_companions must be a boolean.')
+        self.keep_split_companions = bool(keep_split_companions)
 
     def multiplicity_fraction(self, mass):
         """
@@ -583,7 +628,8 @@ class MultiplicityResolvedDK(MultiplicityUnresolved, _ResolvedOrbitalMixin):
         Intercept of σ(log10 a) vs log10(M / Msun), in dex.
         Default 1.28974264.
     **kwargs
-        Passed to :class:`MultiplicityUnresolved` (MF/CSF/q).
+        Passed to :class:`MultiplicityUnresolved` (MF/CSF/q and BH/NS
+        binary splitting parameters).
     """
     def __init__(self, a_amp = 379.79953034, a_break = 4.90441533, a_slope1 = -1.80171539, 
                  a_slope2 = 4.23325571, a_std_slope = 1.19713084, a_std_intercept = 1.28974264, **kwargs):
@@ -796,9 +842,22 @@ class MultiplicityPiecewisePowerLaw(MultiplicityUnresolved):
     companion_max : bool, optional
         If True, cap companion counts at CSF_max at all masses.
         Default False.
+    bh_split_frac : float or None, optional
+        Fraction of BH-primary multiple systems to break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        Default 0.0.
+    ns_split_frac : float or None, optional
+        Fraction of NS-primary multiple systems to break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        Default 0.0.
+    keep_split_companions : bool, optional
+        If True, promote detached companions of split BH/NS systems into
+        single rows in ``star_systems``; if False, drop them. Default False.
     """
     def __init__(self, mass_limits, MF_amps, MF_powers, CSF_amps, CSF_powers,
-                 CSF_max=3, q_power=-0.4, q_min=0.01, companion_max=False):
+                 CSF_max=3, q_power=-0.4, q_min=0.01, companion_max=False,
+                 bh_split_frac=0.0, ns_split_frac=0.0,
+                 keep_split_companions=False):
         mass_limits = np.asarray(mass_limits, dtype=float)
         MF_amps = np.asarray(MF_amps, dtype=float)
         MF_powers = np.asarray(MF_powers, dtype=float)
@@ -820,7 +879,9 @@ class MultiplicityPiecewisePowerLaw(MultiplicityUnresolved):
             MF_amp=MF_amps[-1], MF_power=MF_powers[-1],
             CSF_amp=CSF_amps[-1], CSF_power=CSF_powers[-1],
             CSF_max=CSF_max, q_power=q_power, q_min=q_min,
-            companion_max=companion_max)
+            companion_max=companion_max,
+            bh_split_frac=bh_split_frac, ns_split_frac=ns_split_frac,
+            keep_split_companions=keep_split_companions)
 
         self.mass_limits = mass_limits
         self.MF_amps = MF_amps
@@ -931,14 +992,29 @@ class MultiplicityLogistic(MultiplicityUnresolved):
     companion_max : bool, optional
         If True, cap companion counts at CSF_max at all masses.
         Default False.
+    bh_split_frac : float or None, optional
+        Fraction of BH-primary multiple systems to break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        Default 0.0.
+    ns_split_frac : float or None, optional
+        Fraction of NS-primary multiple systems to break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        Default 0.0.
+    keep_split_companions : bool, optional
+        If True, promote detached companions of split BH/NS systems into
+        single rows in ``star_systems``; if False, drop them. Default False.
     """
     def __init__(self, MF_A, MF_B, MF_M0, MF_k,
                  CSF_A, CSF_B, CSF_M0, CSF_k,
-                 CSF_max=3, q_power=-0.4, q_min=0.01, companion_max=False):
+                 CSF_max=3, q_power=-0.4, q_min=0.01, companion_max=False,
+                 bh_split_frac=0.0, ns_split_frac=0.0,
+                 keep_split_companions=False):
         super(MultiplicityLogistic, self).__init__(
             MF_amp=1.0, MF_power=0.0, CSF_amp=1.0, CSF_power=0.0,
             CSF_max=CSF_max, q_power=q_power, q_min=q_min,
-            companion_max=companion_max)
+            companion_max=companion_max,
+            bh_split_frac=bh_split_frac, ns_split_frac=ns_split_frac,
+            keep_split_companions=keep_split_companions)
         self.MF_A = float(MF_A)
         self.MF_B = float(MF_B)
         self.MF_M0 = float(MF_M0)
@@ -1103,17 +1179,32 @@ class MultiplicityUnresolvedOffner2023(MultiplicityLogistic):
     companion_max : bool, optional
         If True, cap companion counts at CSF_max at all masses.
         Default False.
+    bh_split_frac : float or None, optional
+        Fraction of BH-primary multiple systems to break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        Default 0.0.
+    ns_split_frac : float or None, optional
+        Fraction of NS-primary multiple systems to break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        Default 0.0.
+    keep_split_companions : bool, optional
+        If True, promote detached companions of split BH/NS systems into
+        single rows in ``star_systems``; if False, drop them. Default False.
     """
     def __init__(self, MF_A=0.14, MF_B=0.99, MF_M0=1.41, MF_k=1.25,
                  CSF_A=0.12, CSF_B=2.35, CSF_M0=3.57, CSF_k=0.96,
                  q_A=6.6, q_B=-1.77, q_M0=0.0651, q_k=0.629,
-                 CSF_max=3, q_min=0.01, companion_max=False):
+                 CSF_max=3, q_min=0.01, companion_max=False,
+                 bh_split_frac=0.0, ns_split_frac=0.0,
+                 keep_split_companions=False):
 
         super(MultiplicityUnresolvedOffner2023, self).__init__(
             MF_A=MF_A, MF_B=MF_B, MF_M0=MF_M0, MF_k=MF_k,
             CSF_A=CSF_A, CSF_B=CSF_B, CSF_M0=CSF_M0, CSF_k=CSF_k,
             CSF_max=CSF_max, q_min=q_min,
-            companion_max=companion_max)
+            companion_max=companion_max,
+            bh_split_frac=bh_split_frac, ns_split_frac=ns_split_frac,
+            keep_split_companions=keep_split_companions)
         self.q_A = float(q_A)
         self.q_B = float(q_B)
         self.q_M0 = float(q_M0)
@@ -1311,6 +1402,17 @@ class MultiplicityResolvedOffner2023(MultiplicityUnresolvedOffner2023,
         Table 2 primary-mass knots for the σ comparison plot, in
         solar masses (Msun). Defaults are geom-mean M1 of the
         late-M, early-M, and FGK bins.
+    bh_split_frac : float or None, optional
+        Fraction of BH-primary multiple systems to break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        Default 0.0.
+    ns_split_frac : float or None, optional
+        Fraction of NS-primary multiple systems to break up in
+        :class:`~spisea.synthetic.ResolvedCluster`, in ``[0, 1]``.
+        Default 0.0.
+    keep_split_companions : bool, optional
+        If True, promote detached companions of split BH/NS systems into
+        single rows in ``star_systems``; if False, drop them. Default False.
     """
     def __init__(self, MF_A=0.14, MF_B=0.99, MF_M0=1.41, MF_k=1.25,
                  CSF_A=0.12, CSF_B=2.35, CSF_M0=3.57, CSF_k=0.96,
@@ -1322,13 +1424,17 @@ class MultiplicityResolvedOffner2023(MultiplicityUnresolvedOffner2023,
                  sep_sig=(0.7, 1.3, 1.5),
                  sep_sig_mass=(np.sqrt(0.075 * 0.15),
                                np.sqrt(0.3 * 0.6),
-                               np.sqrt(0.75 * 1.25))):
+                               np.sqrt(0.75 * 1.25)),
+                 bh_split_frac=0.0, ns_split_frac=0.0,
+                 keep_split_companions=False):
         super(MultiplicityResolvedOffner2023, self).__init__(
             MF_A=MF_A, MF_B=MF_B, MF_M0=MF_M0, MF_k=MF_k,
             CSF_A=CSF_A, CSF_B=CSF_B, CSF_M0=CSF_M0, CSF_k=CSF_k,
             q_A=q_A, q_B=q_B, q_M0=q_M0, q_k=q_k,
             CSF_max=CSF_max, q_min=q_min,
-            companion_max=companion_max)
+            companion_max=companion_max,
+            bh_split_frac=bh_split_frac, ns_split_frac=ns_split_frac,
+            keep_split_companions=keep_split_companions)
         self.a_mup = float(a_mup)
         self.a_mp = float(a_mp)
         self.a_alphaL = float(a_alphaL)

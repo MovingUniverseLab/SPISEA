@@ -762,3 +762,62 @@ def test_random_q_is_deprecated():
         with pytest.raises(TypeError, match='draw_q'):
             cls().random_q(0.5)
 
+
+def test_remnant_split_params_defaults_and_inheritance():
+    """BH/NS binary splitting parameters default off and inherit across all multiplicity classes."""
+    default = multiplicity.MultiplicityUnresolved()
+    assert default.bh_split_frac == 0.0
+    assert default.ns_split_frac == 0.0
+    assert default.keep_split_companions is False
+
+    # None maps to 0.0; integer and NumPy real scalars are normalized to float.
+    none_m = multiplicity.MultiplicityUnresolved(bh_split_frac=None, ns_split_frac=None)
+    assert none_m.bh_split_frac == 0.0
+    assert none_m.ns_split_frac == 0.0
+
+    scalar_m = multiplicity.MultiplicityUnresolved(
+        bh_split_frac=1, ns_split_frac=np.float32(0.5),
+        keep_split_companions=np.bool_(True),
+    )
+    assert scalar_m.bh_split_frac == 1.0
+    assert np.isclose(scalar_m.ns_split_frac, 0.5)
+    assert scalar_m.keep_split_companions is True
+
+    kwargs = dict(bh_split_frac=0.8, ns_split_frac=0.9, keep_split_companions=True)
+    instances = [
+        multiplicity.MultiplicityUnresolved(**kwargs),
+        multiplicity.MultiplicityResolvedDK(**kwargs),
+        multiplicity.MultiplicityPiecewisePowerLaw(
+            [0.1, 1.0, 10.0], [0.2, 0.5], [0.0, 0.0], [0.2, 0.6], [0.0, 0.0], **kwargs
+        ),
+        multiplicity.MultiplicityLogistic(
+            0.1, 0.9, 1.0, 1.0, 0.1, 2.0, 2.0, 1.0, **kwargs
+        ),
+        multiplicity.MultiplicityUnresolvedOffner2023(**kwargs),
+        multiplicity.MultiplicityResolvedOffner2023(**kwargs),
+    ]
+    for obj in instances:
+        assert obj.bh_split_frac == 0.8
+        assert obj.ns_split_frac == 0.9
+        assert obj.keep_split_companions is True
+
+
+def test_remnant_split_params_validation():
+    """Invalid BH/NS binary splitting parameters raise ValueError or TypeError."""
+    for bad_val in (-0.01, 1.01, np.nan, np.inf, -np.inf):
+        with pytest.raises(ValueError, match='bh_split_frac'):
+            multiplicity.MultiplicityUnresolved(bh_split_frac=bad_val)
+        with pytest.raises(ValueError, match='ns_split_frac'):
+            multiplicity.MultiplicityResolvedDK(ns_split_frac=bad_val)
+
+    for bad_type in (True, False, '0.5'):
+        with pytest.raises(TypeError, match='bh_split_frac'):
+            multiplicity.MultiplicityUnresolved(bh_split_frac=bad_type)
+        with pytest.raises(TypeError, match='ns_split_frac'):
+            multiplicity.MultiplicityResolvedOffner2023(ns_split_frac=bad_type)
+
+    for bad_keep in ('yes', 1, None):
+        with pytest.raises(TypeError, match='keep_split_companions'):
+            multiplicity.MultiplicityUnresolved(keep_split_companions=bad_keep)
+
+
