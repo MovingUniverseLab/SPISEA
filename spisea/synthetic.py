@@ -1,7 +1,6 @@
 import os
 import time
 import math
-import numbers
 import datetime
 import scipy
 import scipy.interpolate
@@ -190,20 +189,6 @@ class Cluster(object):
 
         return
 
-def _validate_split_fraction(name, value):
-    """Validate a binary splitting fraction in [0, 1], treating None as 0.0."""
-    if value is None:
-        return 0.0
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
-        raise TypeError(f"{name} must be a real number in [0, 1], got {type(value).__name__}.")
-    frac = float(value)
-    if not np.isfinite(frac) or frac < 0.0 or frac > 1.0:
-        raise ValueError(
-            f"{name} must be between 0 and 1 (inclusive); got {value!r}."
-        )
-    return frac
-
-
 class ResolvedCluster(Cluster):
     """
     Cluster sub-class that produces a *resolved* stellar cluster.
@@ -244,27 +229,6 @@ class ResolvedCluster(Cluster):
         All random functions in the class will use this generator,
         unless a different generator is passed in as an argument to the function, by default None.
 
-    bh_split_frac: float or None, optional
-        Fraction of multiple systems with a black hole primary
-        (``phase == 103``) to artificially break up, in ``[0, 1]``.
-        ``0.0`` or ``None`` (default) disables splitting. Ignored when
-        using external evolution models (e.g., COSMIC).
-
-    ns_split_frac: float or None, optional
-        Fraction of multiple systems with a neutron star primary
-        (``phase == 102``) to artificially break up, in ``[0, 1]``.
-        ``0.0`` or ``None`` (default) disables splitting. Ignored when
-        using external evolution models (e.g., COSMIC).
-
-    keep_split_companions: boolean, optional
-        Controls how companions of split BH/NS systems are handled when
-        ``bh_split_frac > 0`` or ``ns_split_frac > 0``. If ``False``
-        (default), split companions are dropped from ``companions``.
-        If ``True``, split companions are promoted to independent single
-        rows appended to ``star_systems`` (with ``isMultiple=False``,
-        ``N_companions=0``, and ``systemMass=mass``), conserving total
-        initial system mass and object count.
-
     vebose: boolean, optional
         True for verbose output.
 
@@ -299,17 +263,9 @@ class ResolvedCluster(Cluster):
             If multiplicity properties are defined in the IMF object, additional columns for those properties (e.g., log_a, e, i, Omega, omega) are included.
     """
     def __init__(self, iso, imf, cluster_mass, ifmr=None, verbose=True,
-                     seed=None, keep_low_mass_stars=False,
-                     bh_split_frac=0.0, ns_split_frac=0.0,
-                     keep_split_companions=False):
+                     seed=None, keep_low_mass_stars=False):
         Cluster.__init__(self, iso, imf, cluster_mass, ifmr=ifmr, verbose=verbose,
                              seed=seed)
-
-        self.bh_split_frac = _validate_split_fraction('bh_split_frac', bh_split_frac)
-        self.ns_split_frac = _validate_split_fraction('ns_split_frac', ns_split_frac)
-        if not isinstance(keep_split_companions, (bool, np.bool_)):
-            raise TypeError('keep_split_companions must be a boolean.')
-        self.keep_split_companions = bool(keep_split_companions)
 
         c = constants
 
@@ -333,21 +289,25 @@ class ResolvedCluster(Cluster):
             self.filt_names = iso.filters
         self.cluster_mass = cluster_mass #FIXME?
 
+        multi_props = self.imf._multi_props
+        bh_split_frac = getattr(multi_props, 'bh_split_frac', 0.0) if multi_props is not None else 0.0
+        ns_split_frac = getattr(multi_props, 'ns_split_frac', 0.0) if multi_props is not None else 0.0
+        keep_split_companions = getattr(multi_props, 'keep_split_companions', False) if multi_props is not None else False
+
         # Check if using an external evolution model (i.e. COSMIC)
         self.external_evol = getattr(iso, 'external_evol', False)
         if self.external_evol and (self.ifmr is not None):
             warnings.warn(f"Isochrone {type(iso).__name__} uses external evolution. "
                 "Input IFMR will be ignored.")
-        if self.external_evol and (self.bh_split_frac > 0.0 or self.ns_split_frac > 0.0):
+        if self.external_evol and (bh_split_frac > 0.0 or ns_split_frac > 0.0):
             warnings.warn(
                 f"Isochrone {type(iso).__name__} uses external evolution. "
-                "Input bh_split_frac and ns_split_frac will be ignored."
+                "Multiplicity bh_split_frac and ns_split_frac will be ignored."
             )
 
         # Raise error if you're running COSMIC or other evo models
         # with binaries only but ask for triples or higher order multiples.
         # No multiplicity object means all singles, which is allowed.
-        multi_props = self.imf._multi_props
         binaries_only = getattr(getattr(iso, 'evo_model', None), 'no_higher_order_multiples', False)
         if binaries_only and (multi_props is not None) and \
                 ((multi_props.CSF_max > 1) or (multi_props.companion_max == False)):
@@ -395,13 +355,13 @@ class ResolvedCluster(Cluster):
         if self.imf.make_multiples:
             if self.external_evol == False:
                 star_systems, companions = self._make_companions_table(star_systems, compMass)
-                if self.bh_split_frac > 0.0 or self.ns_split_frac > 0.0:
+                if bh_split_frac > 0.0 or ns_split_frac > 0.0:
                     star_systems, companions = self._split_remnant_binaries(
                         star_systems,
                         companions,
-                        bh_split_frac=self.bh_split_frac,
-                        ns_split_frac=self.ns_split_frac,
-                        keep_split_companions=self.keep_split_companions,
+                        bh_split_frac=bh_split_frac,
+                        ns_split_frac=ns_split_frac,
+                        keep_split_companions=keep_split_companions,
                     )
             else:
                 # Makes initial table to be evolved externally
@@ -908,11 +868,6 @@ class ResolvedCluster(Cluster):
         companions : astropy.table.Table
             Updated companions table with detached companions removed.
         """
-        bh_split_frac = _validate_split_fraction('bh_split_frac', bh_split_frac)
-        ns_split_frac = _validate_split_fraction('ns_split_frac', ns_split_frac)
-        if not isinstance(keep_split_companions, (bool, np.bool_)):
-            raise TypeError('keep_split_companions must be a boolean.')
-
         if len(star_systems) == 0 or len(companions) == 0:
             return star_systems, companions
 
@@ -1025,21 +980,6 @@ class ResolvedClusterDiffRedden(ResolvedCluster):
         All random functions in the class will use this generator,
         unless a different generator is passed in as an argument to the function, by default None.
 
-    bh_split_frac: float or None, optional
-        Fraction of multiple systems with a black hole primary
-        (``phase == 103``) to artificially break up, in ``[0, 1]``.
-        Forwarded to :class:`ResolvedCluster`. Default is ``0.0``.
-
-    ns_split_frac: float or None, optional
-        Fraction of multiple systems with a neutron star primary
-        (``phase == 102``) to artificially break up, in ``[0, 1]``.
-        Forwarded to :class:`ResolvedCluster`. Default is ``0.0``.
-
-    keep_split_companions: boolean, optional
-        If ``False`` (default), companions of split BH/NS systems are dropped.
-        If ``True``, they are promoted into single-star rows appended to
-        ``star_systems`` before differential reddening is applied.
-        Forwarded to :class:`ResolvedCluster`.
 
     vebose: boolean, optional
         True for verbose output.
@@ -1078,16 +1018,10 @@ class ResolvedClusterDiffRedden(ResolvedCluster):
 
     """
     def __init__(self, iso, imf, cluster_mass, deltaAKs,
-                 ifmr=None, verbose=False, seed=None,
-                 bh_split_frac=0.0, ns_split_frac=0.0,
-                 keep_split_companions=False):
+                 ifmr=None, verbose=False, seed=None):
 
-        ResolvedCluster.__init__(
-            self, iso, imf, cluster_mass, ifmr=ifmr, verbose=verbose,
-            seed=seed, bh_split_frac=bh_split_frac,
-            ns_split_frac=ns_split_frac,
-            keep_split_companions=keep_split_companions,
-        )
+        ResolvedCluster.__init__(self, iso, imf, cluster_mass, ifmr=ifmr, verbose=verbose,
+                                     seed=seed)
 
         # Extract the extinction law from the isochrone object
         redlaw_str = iso.points.meta['REDLAW']
